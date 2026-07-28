@@ -1,9 +1,112 @@
-from ollama import chat
+import json
+import re
+from typing import TypeVar
 
-from app.schemas.resume import ResumeData, SkillsResult, EducationResult, ExperienceResult, CertificationsResult, ProjectsResult, ProfileResult, LanguagesResult
+from pydantic import BaseModel
+
+from app.schemas.resume import (
+    CertificationsResult,
+    EducationResult,
+    ExperienceResult,
+    LanguagesResult,
+    ProfileResult,
+    ProjectsResult,
+    ResumeData,
+    SkillsResult,
+)
+from app.services.llm.factory import llm_provider
 
 
-MODEL_NAME = "gemma3:4b"
+ResultModel = TypeVar("ResultModel", bound=BaseModel)
+
+
+def _remove_markdown_code_fence(response_text: str) -> str:
+    cleaned = response_text.strip()
+
+    match = re.fullmatch(
+        r"```(?:json)?\\s*(.*?)\\s*```",
+        cleaned,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+
+    if match:
+        return match.group(1).strip()
+
+    return cleaned
+
+
+def _extract_json_object(response_text: str) -> str:
+    cleaned = _remove_markdown_code_fence(response_text)
+
+    try:
+        json.loads(cleaned)
+        return cleaned
+    except json.JSONDecodeError:
+        pass
+
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError(
+            "The LLM response did not contain a JSON object.\\n"
+            f"Response:\\n{response_text}"
+        )
+
+    extracted = cleaned[start : end + 1]
+
+    try:
+        json.loads(extracted)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            "The LLM returned invalid JSON.\\n"
+            f"Response:\\n{response_text}"
+        ) from error
+
+    return extracted
+
+
+def _call_structured_llm(
+    *,
+    prompt: str,
+    result_model: type[ResultModel],
+    max_new_tokens: int = 1000,
+) -> ResultModel:
+    schema = json.dumps(
+        result_model.model_json_schema(),
+        indent=2,
+    )
+
+    response_text = llm_provider.chat(
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a resume information extraction system. "
+                    "Return only one valid JSON object. Do not return markdown, "
+                    "code fences, explanations, comments, or additional text. "
+                    "The JSON must follow the supplied schema exactly."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"{prompt}\\n\\n"
+                    "Required JSON schema:\\n"
+                    f"{schema}\\n\\n"
+                    "Return only the JSON object."
+                ),
+            },
+        ],
+        temperature=0,
+        max_new_tokens=max_new_tokens,
+        enable_thinking=False,
+    )
+
+    json_text = _extract_json_object(response_text)
+
+    return result_model.model_validate_json(json_text)
+
 
 def extract_skills_with_llm(resume_text: str) -> SkillsResult:
     prompt = f"""
@@ -25,23 +128,12 @@ Resume text:
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=SkillsResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=SkillsResult,
+        max_new_tokens=600,
     )
 
-    return SkillsResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_education_with_llm(resume_text: str) -> EducationResult:
     prompt = f"""
@@ -62,23 +154,12 @@ Resume text:
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=EducationResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=EducationResult,
+        max_new_tokens=1000,
     )
 
-    return EducationResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_experience_with_llm(
     resume_text: str,
@@ -99,20 +180,17 @@ Do not create a separate employment entry for every responsibility,
 temporary duty, or role mentioned inside the same employment block.
 
 Rules:
-
 - Extract one ExperienceItem for each distinct employer and date range.
 - Use the employer name and date range to determine employment boundaries.
 - Keep all duties belonging to the same employer and date range together.
 - Do not use a complete responsibility sentence as job_title.
-- A job title should be a short role name such as:
-  "Support Specialist" or "Sales Associate/Cashier".
+- A job title should be a short role name.
 - If several role names appear within the same employment block,
   combine them into one job_title separated by " / ".
 - company must contain the real employer name.
-- Return null for placeholder employers such as:
-  Company Name, CompanyName, Employer Name, or Organization Name.
-- Return null for placeholder locations such as:
-  City, State.
+- Return null for placeholder employers such as Company Name,
+  CompanyName, Employer Name, or Organization Name.
+- Return null for placeholder locations such as City, State.
 - Preserve the dates exactly as written in the resume.
 - Preserve Current or Present as the end date.
 - Do not invent missing information.
@@ -120,52 +198,17 @@ Rules:
 - Do not repeat the job title inside responsibilities.
 - Return an empty list when no employment history exists.
 
-Example:
-
-Input employment block:
-
-Michael's Arts and Crafts Store
-March 2017 - Current
-Aid Store Manager, Assistant Store Manager,
-Full-Time Replenishment Manager
-Unload and stock merchandise.
-Train new associates.
-
-Correct output:
-
-{{
-  "job_title": "Aid Store Manager / Assistant Store Manager / Full-Time Replenishment Manager",
-  "company": "Michael's Arts and Crafts Store",
-  "start_date": "March 2017",
-  "end_date": "Current",
-  "responsibilities": [
-    "Unload and stock merchandise",
-    "Train new associates"
-  ]
-}}
-
 Resume text:
 
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=ExperienceResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=ExperienceResult,
+        max_new_tokens=1800,
     )
 
-    return ExperienceResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_certifications_with_llm(
     resume_text: str,
@@ -190,23 +233,12 @@ Resume text:
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=CertificationsResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=CertificationsResult,
+        max_new_tokens=600,
     )
 
-    return CertificationsResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_projects_with_llm(
     resume_text: str,
@@ -230,23 +262,12 @@ Resume text:
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=ProjectsResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=ProjectsResult,
+        max_new_tokens=700,
     )
 
-    return ProjectsResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_profile_with_llm(
     resume_text: str,
@@ -273,23 +294,12 @@ Resume text:
 {resume_text}
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=ProfileResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=ProfileResult,
+        max_new_tokens=900,
     )
 
-    return ProfileResult.model_validate_json(
-        response.message.content
-    )
 
 def extract_languages_with_llm(
     resume_text: str,
@@ -316,23 +326,12 @@ Resume text begins below:
 --- RESUME END ---
 """
 
-    response = chat(
-        model=MODEL_NAME,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        format=LanguagesResult.model_json_schema(),
-        options={
-            "temperature": 0,
-        },
+    return _call_structured_llm(
+        prompt=prompt,
+        result_model=LanguagesResult,
+        max_new_tokens=400,
     )
 
-    return LanguagesResult.model_validate_json(
-        response.message.content
-    )
 
 def parse_resume_with_focused_extractors(
     resume_text: str,
