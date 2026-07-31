@@ -22,10 +22,35 @@ class JobRepository:
         statement= select(Job).limit(limit)
         result=self.db.execute(statement)
         return list(result.scalars().all())
+
+    def get_by_id(
+        self,
+        job_id: int,
+    ) -> Job | None:
+        return self.db.get(Job, job_id)
     
-    def get_by_id(self, job_id: int) -> Job | None:
-        statement = select(Job).where(Job.job_id == job_id)
+    def get_by_ids(
+        self,
+        job_ids: list[int],
+    ) -> list[Job]:
+        if not job_ids:
+            return []
+
+        statement = select(Job).where(
+            Job.job_id.in_(job_ids)
+        )
 
         result = self.db.execute(statement)
 
-        return result.scalar_one_or_none()
+        jobs = list(result.scalars().all())
+
+        jobs_by_id = {
+            job.job_id: job
+            for job in jobs
+        }
+
+        return [
+            jobs_by_id[job_id]
+            for job_id in job_ids
+            if job_id in jobs_by_id
+        ]

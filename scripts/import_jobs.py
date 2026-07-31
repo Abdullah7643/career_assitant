@@ -14,7 +14,7 @@ def main():
     try:
         imported_count = service.import_from_csv(
             csv_path=CSV_PATH,
-            limit=500,
+            limit=5000,
         )
 
         print(f"{imported_count} jobs imported successfully.")

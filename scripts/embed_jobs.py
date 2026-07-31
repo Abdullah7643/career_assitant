@@ -6,7 +6,7 @@ from app.rag.chroma_service import ChromaService
 from app.rag.job_text_builder import build_job_embedding_text
 
 
-LIMIT = 1000
+LIMIT = 5000
 
 db = SessionLocal()
 chroma_service = ChromaService()

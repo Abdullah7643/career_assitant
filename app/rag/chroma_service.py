@@ -96,3 +96,35 @@ class ChromaService:
             return None
 
         return documents[0]
+
+    def add_jobs_batch(
+        self,
+        jobs: list[dict],
+    ) -> None:
+        if not jobs:
+            return
+
+        texts = [
+            job["job_text"]
+            for job in jobs
+        ]
+
+        embeddings = (
+            self.embedding_service.generate_embeddings(
+                texts=texts,
+                batch_size=64,
+            )
+        )
+
+        self.job_collection.upsert(
+            ids=[
+                str(job["job_id"])
+                for job in jobs
+            ],
+            documents=texts,
+            embeddings=embeddings,
+            metadatas=[
+                job["metadata"]
+                for job in jobs
+            ],
+        )
