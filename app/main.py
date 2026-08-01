@@ -14,6 +14,9 @@ from app.api.routes.recommendations import (
 from app.api.routes.resume_improvements import (
     router as resume_improvements_router,
 )
+from app.api.routes.assistant import (
+    router as assistant_router,
+)
 from app.api.routes.resumes import router as resume_router
 
 
@@ -27,3 +30,4 @@ app.include_router(recommendations_router)
 app.include_router(match_analysis_router)
 app.include_router(interviews_router)
 app.include_router(resume_improvements_router)
+app.include_router(assistant_router)
